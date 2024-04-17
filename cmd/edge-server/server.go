@@ -14,6 +14,7 @@ import (
 	"k8s.io/klog/v2/textlogger"
 	ctrl "sigs.k8s.io/controller-runtime"
 	edgev1 "xiaoshiai.cn/edge/apis/edge.xiaoshiai.cn/v1"
+	"xiaoshiai.cn/edge/pkg/apiserver"
 	"xiaoshiai.cn/edge/pkg/controller"
 	"xiaoshiai.cn/edge/pkg/extensions"
 	"xiaoshiai.cn/edge/pkg/tunnel"
@@ -122,6 +123,9 @@ func Run(ctx context.Context, options *Options) error {
 	})
 	eg.Go(func() error {
 		return mgr.Start(ctx)
+	})
+	eg.Go(func() error {
+		return apiserver.Run(ctx, &apiserver.Options{})
 	})
 	return eg.Wait()
 }
