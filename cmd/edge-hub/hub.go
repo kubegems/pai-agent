@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
+	"k8s.io/klog/v2"
 	"xiaoshiai.cn/edge/pkg/extensions"
 	"xiaoshiai.cn/edge/pkg/tunnel"
 	"xiaoshiai.cn/edge/pkg/tunnel/transport/grpc"
@@ -59,9 +60,6 @@ func NewEdgeHubCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			if options.Debug {
-				slog.SetLogLoggerLevel(slog.LevelDebug)
-			}
 			return Run(ctx, options)
 		},
 	}
@@ -104,20 +102,33 @@ func Run(ctx context.Context, options *Options) error {
 
 	eg, ctx := errgroup.WithContext(ctx)
 	eg.Go(func() error {
-		return transport.Listen(ctx, options.Listen, options.TLS.ToTLSConfig(), func(d tunnel.Device) {
+		tlsConfig := &tls.Config{
+			Certificates:       []tls.Certificate{},
+			InsecureSkipVerify: true,
+		}
+		return transport.Listen(ctx, options.Listen, tlsConfig, func(d tunnel.Device) {
 			if err := man.Connect(ctx, d, tunnel.ConnectOptions{}); err != nil {
-				slog.Info("accept", "err", err)
+				klog.Errorf("accept device error: %v", err)
 			}
 		})
 	})
 	eg.Go(func() error {
+		tlsConfig := &tls.Config{
+			Certificates:       []tls.Certificate{},
+			InsecureSkipVerify: true,
+		}
 		return tunnel.Retry(ctx, func(ctx context.Context) error {
-			slog.Info("connecting upstream", "addr", options.Upstream.Addr, "local", options.ID)
-			dev, err := transport.Open(ctx, options.Upstream.Addr, options.TLS.ToTLSConfig())
+			klog.Infof("connecting upstream %s", options.Upstream.Addr)
+			dev, err := transport.Open(ctx, options.Upstream.Addr, tlsConfig)
 			if err != nil {
+				klog.Errorf("open upstream error: %v", err)
 				return err
 			}
-			return man.Connect(ctx, dev, tunnel.ConnectOptions{IsUpstream: true, Token: options.Token})
+			if err := man.Connect(ctx, dev, tunnel.ConnectOptions{IsUpstream: true, Token: options.Token}); err != nil {
+				klog.Errorf("connect upstream error: %v", err)
+				return err
+			}
+			return nil
 		})
 	})
 	eg.Go(func() error {

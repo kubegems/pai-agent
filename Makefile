@@ -16,8 +16,16 @@ help: ## Display this help.
 generate: generate-proto generate-apis## Generate all
 
 generate-apis:
-	$(CONTROLLER_GEN) paths="./apis/..." crd  output:crd:artifacts:config=deploy/crds
-	$(CONTROLLER_GEN) paths="./apis/..." object
+	$(CONTROLLER_GEN) paths="./pkg/apis/..." object
+
+generate-openapi:
+	openapi-gen \
+	--input-dirs "k8s.io/apimachinery/pkg/apis/meta/v1" \
+	--input-dirs "k8s.io/apimachinery/pkg/runtime" \
+	--input-dirs "k8s.io/apimachinery/pkg/version" \
+	--input-dirs "xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1" \
+	--output-package ./pkg/generated/openapi \
+	--go-header-file hack/boilerplate.txt
 
 generate-proto:
 	protoc \

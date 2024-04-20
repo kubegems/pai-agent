@@ -1,0 +1,15 @@
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1.edge.xiaoshiai.cn
+spec:
+  group: edge.xiaoshiai.cn
+  groupPriorityMinimum: 1000
+  insecureSkipTLSVerify: true
+  service:
+    name: edge-apiserver
+    namespace: default
+    port: 9443
+  version: v1
+  versionPriority: 100
+ 

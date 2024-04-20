@@ -4,3 +4,4 @@ __debug_bin*
 *.code-workspace
 tmp/
 bin/
+/cmd/edge-server/certificates

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
 	"time"
 )
 
@@ -16,6 +17,7 @@ type Manager interface {
 	Interfaces() []Interface
 	LocalAddress() string
 	DefaultInterfaces() []Interface
+	Transport() http.RoundTripper
 }
 
 type ConnectOptions struct {
@@ -49,6 +51,16 @@ type DefaultManager struct {
 	eventer Eventer
 	ifaces  *Dict[string, *RouteableInterface]
 	local   *LocalInterface
+}
+
+// Transport implements Manager.
+func (c *DefaultManager) Transport() http.RoundTripper {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			network = NetworkTunnel
+			return c.Dial(ctx, network, addr)
+		},
+	}
 }
 
 // Address implements Manager.

@@ -5,7 +5,9 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"fmt"
-	"log/slog"
+	"time"
+
+	"k8s.io/klog/v2"
 )
 
 type Authenticator interface {
@@ -44,7 +46,7 @@ func AuthDevice(ctx context.Context, auth Authenticator, id string, token string
 	pkt := &Packet{}
 	challege := &ChallengeData{}
 	send := func(code int, data string) error {
-		slog.Debug("send auth", "identifier", id, "code", code, "data", data)
+		klog.V(3).Infof("send auth,identifier %s,code %d,data %s", id, code, data)
 		challege.Code, challege.Identifier, challege.Data = code, id, data
 		return dev.Send(PacketEncode(pkt, PacketKindAuth, id, pkt.Src, challege))
 	}
@@ -56,12 +58,12 @@ func AuthDevice(ctx context.Context, auth Authenticator, id string, token string
 			return fmt.Errorf("invalid packet kind")
 		}
 		challege = PacketDecode(pkt, challege)
-		slog.Debug("recv auth", "identifier", challege.Identifier, "code", challege.Code, "data", challege.Data)
+		klog.V(3).Infof("recv challenge identifier %s,code %d,data %s", challege.Identifier, challege.Code, challege.Data)
 		if challege.Code != code {
 			if code == ChallengeCodeFail {
 				return fmt.Errorf("authentication failed: %s", challege.Data)
 			}
-			return fmt.Errorf("invalid challenge code")
+			return fmt.Errorf("invalid challenge code %d, data %s", challege.Code, challege.Data)
 		}
 		return nil
 	}
@@ -85,6 +87,8 @@ func AuthDevice(ctx context.Context, auth Authenticator, id string, token string
 	}
 	// verify
 	if auth != nil {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
 		if err := auth.Authentication(ctx, challege.Identifier, rand, challege.Data, options); err != nil {
 			_ = send(ChallengeCodeFail, fmt.Sprintf("authentication failed: %s", err.Error()))
 			return nil, err

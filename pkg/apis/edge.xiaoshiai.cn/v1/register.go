@@ -1,5 +1,3 @@
-// +kubebuilder:object:generate=true
-// +groupName=edge.xiaoshiai.cn
 package v1
 
 import (
@@ -28,4 +26,11 @@ var (
 	SchemeBuilder = &scheme.Builder{GroupVersion: SchemeGroupVersion}
 	// AddToScheme adds the types in this group-version to the given scheme.
 	AddToScheme = SchemeBuilder.AddToScheme
+)
+
+var _ = SchemeBuilder.Register(
+	&Device{},
+	&DeviceList{},
+
+	&DeviceProxyOptions{},
 )

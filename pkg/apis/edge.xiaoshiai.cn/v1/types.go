@@ -1,7 +1,9 @@
 package v1
 
 import (
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/version"
 )
 
 // +kubebuilder:object:root=true
@@ -54,7 +56,36 @@ type DeviceList struct {
 	Items           []Device `json:"items"`
 }
 
-var _ = SchemeBuilder.Register(
-	&Device{},
-	&DeviceList{},
-)
+// +kubebuilder:object:root=true
+type Cluster struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+	Spec              ClusterSpec   `json:"spec,omitempty"`
+	Status            ClusterStatus `json:"status,omitempty"`
+}
+
+type ClusterSpec struct {
+	// Devices is a list of devices that are part of the cluster and registered to edge.
+	// +listType=map
+	// +listMapKey=name
+	Devices []corev1.TypedLocalObjectReference `json:"devices,omitempty"`
+}
+
+type ClusterStatus struct {
+	Version version.Info `json:"version,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+type ClusterList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []Cluster `json:"items"`
+}
+
+// +kubebuilder:object:root=true
+type DeviceProxyOptions struct {
+	metav1.TypeMeta
+
+	// Path is the URL path to use for the current proxy request
+	Path string
+}

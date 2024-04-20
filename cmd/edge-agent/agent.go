@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
@@ -11,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"golang.org/x/sync/errgroup"
+	"k8s.io/klog/v2"
 	"xiaoshiai.cn/edge/pkg/extensions"
 	"xiaoshiai.cn/edge/pkg/tunnel"
 	"xiaoshiai.cn/edge/pkg/tunnel/transport/grpc"
@@ -38,9 +38,7 @@ func NewEdgeAgentCmd() *cobra.Command {
 			}
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			if options.Debug {
-				slog.SetLogLoggerLevel(slog.LevelDebug)
-			}
+
 			return Run(ctx, options)
 		},
 	}
@@ -86,9 +84,8 @@ func Run(ctx context.Context, options *Options) error {
 	eg, ctx := errgroup.WithContext(ctx)
 	eg.Go(func() error {
 		return tunnel.Retry(ctx, func(ctx context.Context) error {
-			addr, id := options.Upstream, options.ID
-			slog.Info("connecting upstream", "addr", addr, "local", id)
-			dev, err := transport.Open(ctx, addr, options.TLS.ToTLSConfig())
+			klog.Infof("connecting upstream: %s", options.Upstream)
+			dev, err := transport.Open(ctx, options.Upstream, options.TLS.ToTLSConfig())
 			if err != nil {
 				return err
 			}

@@ -3,7 +3,6 @@ package extensions
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"strings"
@@ -11,6 +10,7 @@ import (
 
 	"golang.org/x/exp/maps"
 	"golang.org/x/sync/errgroup"
+	"k8s.io/klog/v2"
 	"xiaoshiai.cn/edge/pkg/tunnel"
 )
 
@@ -78,7 +78,7 @@ func (d *DefaultExtensionHost) Run(ctx context.Context) error {
 		return d.listen(ctx)
 	})
 	if d.options.ReportInterval != 0 {
-		slog.Info("report interval", "interval", d.options.ReportInterval)
+		klog.Info("report interval is set, start reporting")
 		eg.Go(func() error {
 			return d.runReport(ctx, d.options.ReportInterval)
 		})
@@ -87,13 +87,13 @@ func (d *DefaultExtensionHost) Run(ctx context.Context) error {
 }
 
 func (d *DefaultExtensionHost) listen(ctx context.Context) error {
-	slog.Info("starting extension host")
+	klog.Info("starting extension host")
 	ln, err := d.man.Listen(tunnel.NetworkTunnel, ":80")
 	if err != nil {
 		return err
 	}
 	defer ln.Close()
-	slog.Info("extension host listening", "addr", ln.Addr().String())
+	klog.Infof("extension host listening on %s", ln.Addr())
 
 	srv := &http.Server{
 		Handler: d.handler(),
@@ -137,7 +137,7 @@ func (s *DefaultExtensionHost) runReport(ctx context.Context, interval time.Dura
 			}
 			for _, iface := range s.man.DefaultInterfaces() {
 				if err := JSONPost(s.cli, ctx, iface.Addr(), "report", data); err != nil {
-					slog.Error("report", "err", err)
+					klog.Error("report failed", err)
 				}
 			}
 			timer.Reset(interval)
