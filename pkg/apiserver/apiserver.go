@@ -66,10 +66,8 @@ func NewDefaultOptions() *Options {
 	secureServing := genericoptions.NewSecureServingOptions().WithLoopback()
 	secureServing.ServerCert = genericoptions.GeneratableKeyCert{
 		PairName:      "edge-apiserver",
-		CertDirectory: "certificates",
+		CertDirectory: "certs",
 	}
-	// codec := edgeschema.Codecs.LegacyCodec(edgev1.SchemeGroupVersion)
-
 	jsonserialize := json.NewSerializerWithOptions(
 		json.DefaultMetaFactory,
 		edgeschema.Scheme,
@@ -116,13 +114,12 @@ func Run(ctx context.Context, options *Options) error {
 	eg, ctx := errgroup.WithContext(ctx)
 	if server.Manager != nil {
 		eg.Go(func() error {
-			transport := grpc.NewTransport()
 			tlscfg, err := TlsConfigFrom(ctx, server.GenericAPIServer.SecureServingInfo)
 			if err != nil {
 				klog.Errorf("failed to create tls config: %v", err)
 				return err
 			}
-			if err := transport.Listen(ctx, options.Edge.Listen, tlscfg, func(d tunnel.Device) {
+			if err := grpc.Listen(ctx, options.Edge.Listen, tlscfg, func(d tunnel.Device) {
 				if err := server.Manager.Connect(ctx, d, tunnel.ConnectOptions{}); err != nil {
 					klog.Errorf("connect device error: %s", err)
 				}
@@ -155,6 +152,7 @@ func Run(ctx context.Context, options *Options) error {
 func NewConfig(o *Options) (*Config, error) {
 	genericConfig := genericapiserver.NewConfig(edgeschema.Codecs)
 
+	genericConfig.EnableProfiling = true
 	resourceConfig := serverstorage.NewResourceConfig()
 	resourceConfig.EnableVersions(edgev1.SchemeGroupVersion)
 	genericConfig.MergedResourceConfig = resourceConfig
@@ -227,15 +225,18 @@ func (c completedConfig) New() (*EdgeServer, error) {
 		return nil, err
 	}
 	s := &EdgeServer{GenericAPIServer: genericServer}
-	devicerest := devicerest.RESTStorageProvider{}
+
+	if err := c.installEdge(s); err != nil {
+		return nil, err
+	}
+	devicerest := devicerest.RESTStorageProvider{
+		ConnectionInfoGetter: devicerest.DeviceConnectionInfos{Manager: s.Manager},
+	}
 	apiGroupInfo, err := devicerest.NewRESTStorage(c.GenericConfig.MergedResourceConfig, c.GenericConfig.RESTOptionsGetter)
 	if err != nil {
 		return nil, err
 	}
 	if err := s.GenericAPIServer.InstallAPIGroup(&apiGroupInfo); err != nil {
-		return nil, err
-	}
-	if err := c.installEdge(s); err != nil {
 		return nil, err
 	}
 	return s, nil

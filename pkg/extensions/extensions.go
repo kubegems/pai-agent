@@ -42,15 +42,7 @@ type DefaultExtensionHost struct {
 
 func NewDefaultExtensionHost(man tunnel.Manager, options *Options) *DefaultExtensionHost {
 	exthost := &DefaultExtensionHost{
-		cli: &http.Client{
-			Transport: &http.Transport{
-				ResponseHeaderTimeout: 10 * time.Second,
-				DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-					network = tunnel.NetworkTunnel
-					return man.Dial(ctx, network, addr)
-				},
-			},
-		},
+		cli:     &http.Client{Transport: man.Transport()},
 		svcs:    map[string]http.Handler{},
 		man:     man,
 		options: options,
@@ -110,9 +102,13 @@ func (d *DefaultExtensionHost) listen(ctx context.Context) error {
 
 func (d *DefaultExtensionHost) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path := r.URL.Path
-		path = strings.TrimPrefix(path, "/")
-		if handler, ok := d.svcs[path]; ok {
+		segments := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 2)
+		if len(segments) == 0 {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		svc := segments[0]
+		if handler, ok := d.svcs[svc]; ok {
 			handler.ServeHTTP(w, r)
 			return
 		}

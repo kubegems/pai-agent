@@ -82,10 +82,32 @@ type ClusterList struct {
 	Items           []Cluster `json:"items"`
 }
 
+// +k8s:conversion-gen:explicit-from=net/url.Values
 // +kubebuilder:object:root=true
 type DeviceProxyOptions struct {
-	metav1.TypeMeta
+	metav1.TypeMeta `json:",inline"`
 
 	// Path is the URL path to use for the current proxy request
-	Path string
+	Path string `json:"path,omitempty"`
+}
+
+// +k8s:conversion-gen:explicit-from=net/url.Values
+// +kubebuilder:object:root=true
+type DeviceExecOptions struct {
+	metav1.TypeMeta `json:",inline"`
+
+	// Stdin if true indicates that stdin is to be redirected for the exec call
+	Stdin bool `json:"stdin,omitempty"`
+
+	// Stdout if true indicates that stdout is to be redirected for the exec call
+	Stdout bool `json:"stdout,omitempty"`
+
+	// Stderr if true indicates that stderr is to be redirected for the exec call
+	Stderr bool `json:"stderr,omitempty"`
+
+	// TTY if true indicates that a tty will be allocated for the exec call
+	TTY bool `json:"tty,omitempty"`
+
+	// Command is the remote command to execute; argv array; not executed within a shell.
+	Command []string `json:"command,omitempty"`
 }

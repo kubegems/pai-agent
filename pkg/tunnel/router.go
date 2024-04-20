@@ -3,11 +3,12 @@ package tunnel
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
 
 	"golang.org/x/exp/maps"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/klog/v2"
 )
 
 type RouteDataKind int
@@ -34,18 +35,19 @@ type ControlData struct {
 	Message string
 }
 
+func newRouteableInterface(iface Interface, isDefault bool) *RouteableInterface {
+	return &RouteableInterface{
+		Interface: iface,
+		isdeault:  isDefault,
+		peers:     make(map[string]struct{}),
+	}
+}
+
 type RouteableInterface struct {
 	Interface
 	isdeault bool
 	lock     sync.RWMutex
 	peers    map[string]struct{}
-}
-
-type Router struct {
-	defaultout Interface
-	interfaces map[string]*RouteableInterface
-	lock       sync.RWMutex
-	events     Eventer
 }
 
 func (r *DefaultManager) updateRouter(from Interface, pkt *Packet) {
@@ -57,7 +59,7 @@ func (r *DefaultManager) updateRouter(from Interface, pkt *Packet) {
 	data := PacketDecode(pkt, &RouteData{})
 	iface.lock.Lock()
 	defer iface.lock.Unlock()
-	slog.Debug("route update", "src", src, "data", data)
+	klog.V(3).Infof("route update from %s: %v", src, data)
 	switch data.Kind {
 	case RouteDataKindReferesh:
 		newpeers := map[string]struct{}{}
@@ -93,10 +95,11 @@ func (r *DefaultManager) sendevent(e Event) {
 }
 
 func (r *DefaultManager) serve(ctx context.Context, iface Interface, options ConnectOptions) error {
-	r.ifaces.Set(iface.Addr(), &RouteableInterface{Interface: iface, isdeault: options.IsUpstream})
+	r.ifaces.Set(iface.Addr(), newRouteableInterface(iface, options.IsUpstream))
 	defer r.ifaces.Remove(iface.Addr())
+
 	if options.IsUpstream && options.RouteAdvertiseInterval > 0 {
-		go r.runAdvertise(ctx, iface, options.RouteAdvertiseInterval)
+		go r.runAdvertiseTo(ctx, iface, options.RouteAdvertiseInterval)
 	}
 
 	r.onDevChange(iface, true)
@@ -116,27 +119,21 @@ func (r *DefaultManager) serve(ctx context.Context, iface Interface, options Con
 	}
 }
 
-func (r *DefaultManager) runAdvertise(ctx context.Context, iface Interface, interval time.Duration) error {
-	timer := time.NewTicker(0)
-	defer timer.Stop()
+func (r *DefaultManager) runAdvertiseTo(ctx context.Context, iface Interface, interval time.Duration) error {
 	pkt := &Packet{}
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-timer.C:
-			routedata := RouteData{
-				Kind:  RouteDataKindReferesh,
-				Peers: r.peers(iface),
-			}
-			pkt = PacketEncode(pkt, PacketKindRoute, "", iface.Addr(), routedata)
-			slog.Debug("route advertise", "data", routedata)
-			if err := iface.Send(pkt); err != nil {
-				return err
-			}
-			timer.Reset(interval)
+	return wait.PollUntilContextCancel(ctx, interval, true, func(ctx context.Context) (done bool, err error) {
+		routedata := RouteData{
+			Kind:  RouteDataKindReferesh,
+			Peers: r.peers(iface),
 		}
-	}
+		pkt = PacketEncode(pkt, PacketKindRoute, "", iface.Addr(), routedata)
+		klog.V(3).Infof("route advertise to %s: %v", pkt.Dest, routedata)
+
+		if err := r.output(pkt); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
 }
 
 func (r *DefaultManager) peers(exclude Interface) []string {
@@ -201,13 +198,12 @@ func (r *DefaultManager) routeChanged(changed Interface, online bool) {
 }
 
 func (r *DefaultManager) input(from Interface, pkt *Packet) {
-	slog.Debug("input", "src", pkt.Src, "dest", pkt.Dest)
 	if pkt.Kind == PacketKindUnknown {
 		return
 	}
 	if pkt.Dest == "" || pkt.Dest == r.local.addr {
 		r.localInput(from, pkt)
-		slog.Debug("local", "src", pkt.Src, "dest", pkt.Dest)
+		klog.V(5).Infof("local input, src=%s dest=%s", pkt.Src, pkt.Dest)
 		return
 	}
 	via := r.find(pkt.Dest)
@@ -215,7 +211,6 @@ func (r *DefaultManager) input(from Interface, pkt *Packet) {
 		r.drop(from, pkt)
 		return
 	}
-	slog.Debug("forward", "dest", pkt.Dest, "via", via.Addr())
 	via.Send(pkt)
 }
 
@@ -258,7 +253,7 @@ func (r *DefaultManager) find(dest string) Interface {
 }
 
 func (r *DefaultManager) drop(from Interface, pkt *Packet) {
-	slog.Debug("drop", "dest", pkt.Dest, "src", pkt.Src)
+	klog.V(5).Infof("drop packet, src=%s, dest=%s", pkt.Src, pkt.Dest)
 	from.Send(PacketEncode(pkt, PacketKindCtrl, from.Addr(), pkt.Src, ControlData{
 		Reason:  ControlDataReasonDestinationNotExist,
 		Message: "destination not found",
@@ -266,10 +261,13 @@ func (r *DefaultManager) drop(from Interface, pkt *Packet) {
 }
 
 func (r *DefaultManager) output(pkt *Packet) error {
+	klog.V(5).Infof("local out packet, src=%s, dest=%s", pkt.Src, pkt.Dest)
+	if pkt.Src == "" {
+		pkt.Src = r.local.addr
+	}
 	via := r.find(pkt.Dest)
 	if via == nil {
 		return fmt.Errorf("destination: %s not found", pkt.Dest)
 	}
-	slog.Debug("output", "dest", pkt.Dest, "via", via.Addr())
 	return via.Send(pkt)
 }

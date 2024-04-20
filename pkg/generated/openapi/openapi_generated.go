@@ -90,6 +90,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
 		"xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1.ClusterSpec":        schema_pkg_apis_edgexiaoshiaicn_v1_ClusterSpec(ref),
 		"xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1.ClusterStatus":      schema_pkg_apis_edgexiaoshiaicn_v1_ClusterStatus(ref),
 		"xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1.Device":             schema_pkg_apis_edgexiaoshiaicn_v1_Device(ref),
+		"xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1.DeviceExecOptions":  schema_pkg_apis_edgexiaoshiaicn_v1_DeviceExecOptions(ref),
 		"xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1.DeviceList":         schema_pkg_apis_edgexiaoshiaicn_v1_DeviceList(ref),
 		"xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1.DeviceProxyOptions": schema_pkg_apis_edgexiaoshiaicn_v1_DeviceProxyOptions(ref),
 		"xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1.DeviceSpec":         schema_pkg_apis_edgexiaoshiaicn_v1_DeviceSpec(ref),
@@ -2776,6 +2777,75 @@ func schema_pkg_apis_edgexiaoshiaicn_v1_Device(ref common.ReferenceCallback) com
 		},
 		Dependencies: []string{
 			"k8s.io/apimachinery/pkg/apis/meta/v1.ObjectMeta", "xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1.DeviceSpec", "xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1.DeviceStatus"},
+	}
+}
+
+func schema_pkg_apis_edgexiaoshiaicn_v1_DeviceExecOptions(ref common.ReferenceCallback) common.OpenAPIDefinition {
+	return common.OpenAPIDefinition{
+		Schema: spec.Schema{
+			SchemaProps: spec.SchemaProps{
+				Type: []string{"object"},
+				Properties: map[string]spec.Schema{
+					"kind": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Kind is a string value representing the REST resource this object represents. Servers may infer this from the endpoint the client submits requests to. Cannot be updated. In CamelCase. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"apiVersion": {
+						SchemaProps: spec.SchemaProps{
+							Description: "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+							Type:        []string{"string"},
+							Format:      "",
+						},
+					},
+					"stdin": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Stdin if true indicates that stdin is to be redirected for the exec call",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"stdout": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Stdout if true indicates that stdout is to be redirected for the exec call",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"stderr": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Stderr if true indicates that stderr is to be redirected for the exec call",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"tty": {
+						SchemaProps: spec.SchemaProps{
+							Description: "TTY if true indicates that a tty will be allocated for the exec call",
+							Type:        []string{"boolean"},
+							Format:      "",
+						},
+					},
+					"command": {
+						SchemaProps: spec.SchemaProps{
+							Description: "Command is the remote command to execute; argv array; not executed within a shell.",
+							Type:        []string{"array"},
+							Items: &spec.SchemaOrArray{
+								Schema: &spec.Schema{
+									SchemaProps: spec.SchemaProps{
+										Default: "",
+										Type:    []string{"string"},
+										Format:  "",
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
 	}
 }
 

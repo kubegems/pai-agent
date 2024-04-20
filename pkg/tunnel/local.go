@@ -7,12 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"math/rand"
 	"net"
 	"strconv"
 	"strings"
 	"time"
+
+	"k8s.io/klog/v2"
 )
 
 const (
@@ -56,6 +57,7 @@ func (c connmeta) reversed() connmeta {
 }
 
 type LocalInterface struct {
+	closed      chan struct{}
 	addr        string
 	output      func(pkt *Packet) error
 	portsmap    *BitMap
@@ -94,7 +96,7 @@ func (l *LocalInterface) Listen(network, address string) (net.Listener, error) {
 		accpectch: make(chan net.Conn, 1),
 	}
 	l.listeners.Set(port, ln)
-	slog.Info("new listener", "addr", ln.Addr())
+	klog.Infof("new listener %s", ln.Addr().String())
 	return ln, nil
 }
 
@@ -134,8 +136,9 @@ func (c *LocalInterface) Dial(ctx context.Context, network, address string) (net
 	if err != nil {
 		return nil, err
 	}
-	slog.Debug("dial", "addr", dest, "port", port)
+	klog.V(3).Infof("dial %s:%d", dest, port)
 	if err := conn.send(ConnDataKindOpen, nil, ""); err != nil {
+		_ = conn.Close()
 		return nil, err
 	}
 	select {
@@ -156,10 +159,10 @@ func (c *LocalInterface) Dial(ctx context.Context, network, address string) (net
 }
 
 func (l *LocalInterface) onDeviceLost(iface Interface) {
-	slog.Debug("device lost", "iface", iface.Addr())
+	klog.Infof("device lost: %s", iface.Addr())
 	for _, conn := range l.connections.Values() {
 		if conn.meta.dest == iface.Addr() {
-			slog.Debug("close connection", "meta", conn.meta)
+			klog.V(3).Infof("close connection: %v", conn.meta)
 			conn.Close()
 		}
 	}
@@ -190,9 +193,10 @@ func (c *LocalInterface) new(connmeta connmeta) (*Connection, error) {
 		return nil, errors.New("connection already exists")
 	}
 	conn := &Connection{
-		m:    c,
-		meta: connmeta,
-		recv: make(chan recvdata, 128),
+		m:          c,
+		meta:       connmeta,
+		recv:       make(chan recvdata, 1024),
+		closedchan: make(chan struct{}),
 	}
 	c.connections.Set(connmeta, conn)
 	return conn, nil
@@ -244,27 +248,23 @@ func (c *LocalInterface) close(meta connmeta) {
 	if !ok {
 		return
 	}
-	slog.Debug("connection closed", "meta", meta)
+	klog.V(3).Infof("remote connection closed: %v", meta)
 	conn.Close()
-}
-
-func (c *LocalInterface) sendclosed(meta connmeta, msg string) {
-	c.send(meta, ConnDataKindClose, nil, msg)
 }
 
 func (c *LocalInterface) recvdata(meta connmeta, data []byte, err string) {
 	conn, ok := c.connections.Get(meta)
 	if !ok {
-		c.sendclosed(meta, "connection not found")
-		slog.Error("connection not found", "conn", meta)
+		c.send(meta, ConnDataKindClose, nil, "connection not found")
+		klog.Warningf("connection not found: %v", meta)
 		return
 	}
-	select {
-	case conn.recv <- recvdata{data: data, msg: err}:
-	default:
-		c.sendclosed(meta, "connection not found")
-		slog.Error("recv channel full", "conn", meta)
+	if err != "" {
+		conn.Close()
+		klog.V(3).Infof("connection closed: %v", meta)
+		return
 	}
+	conn.masterWrite(data)
 }
 
 func (c *LocalInterface) opened(meta connmeta) {
@@ -272,31 +272,26 @@ func (c *LocalInterface) opened(meta connmeta) {
 	if !ok {
 		return
 	}
-	select {
-	case conn.recv <- recvdata{}:
-		slog.Debug("connection opened", "conn", meta)
-	default:
-		slog.Error("opened:recv channel full", "conn", meta)
-	}
+	conn.masterWrite([]byte{})
 }
 
 func (c *LocalInterface) accept(meta connmeta) {
 	ln, ok := c.listeners.Get(meta.localport)
 	if !ok {
-		slog.Error("listener not found", "conn", meta)
+		klog.Errorf("listener not found: %v", meta)
 		return
 	}
 	conn, err := c.new(meta)
 	if err != nil {
-		slog.Error("new connection failed", "conn", meta)
+		klog.Errorf("new connection failed: %v", meta)
 		return
 	}
 	select {
 	case ln.accpectch <- conn:
-		slog.Debug("connection accepted", "conn", meta)
+		klog.V(3).Infof("connection accepted: %v", meta)
 		conn.send(ConnDataKindAccept, nil, "")
 	default:
-		slog.Debug("connection accepted: channel full", "conn", meta)
+		klog.V(3).Infof("connection accepted: channel full: %v", meta)
 		conn.Close()
 	}
 }
@@ -307,11 +302,12 @@ type recvdata struct {
 }
 
 type Connection struct {
-	m      *LocalInterface
-	meta   connmeta
-	closed bool
-	recv   chan recvdata
-	rdata  bytes.Buffer
+	m          *LocalInterface
+	meta       connmeta
+	closed     bool
+	recv       chan recvdata
+	closedchan chan struct{}
+	rdata      bytes.Buffer
 }
 
 func (c *Connection) send(kind int, data []byte, err string) error {
@@ -324,14 +320,11 @@ func (c *Connection) Close() error {
 		return nil
 	}
 	c.closed = true
-	select {
-	case <-c.recv:
-	default:
-		close(c.recv)
-	}
+	close(c.closedchan)
+	close(c.recv)
+	c.send(ConnDataKindClose, nil, "closed")
 	c.m.connections.Remove(c.meta)
 	c.m.portsmap.Clear(int(c.meta.localport))
-	c.m.sendclosed(c.meta, "closed")
 	return nil
 }
 
@@ -344,6 +337,22 @@ func (c *Connection) Write(b []byte) (n int, err error) {
 		return 0, err
 	}
 	return len(b), err
+}
+
+func (c *Connection) masterWrite(b []byte) (n int, err error) {
+	if c.closed {
+		return 0, net.ErrClosed
+	}
+	select {
+	case c.recv <- recvdata{data: b}:
+		return len(b), nil
+	case <-c.closedchan:
+		return 0, net.ErrClosed
+	default:
+		klog.Errorf("connection buffer full: %v", c.meta)
+		c.Close()
+		return 0, errors.New("connection buffer full")
+	}
 }
 
 // Read implements net.Conn.

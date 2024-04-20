@@ -9,8 +9,6 @@ import (
 	"xiaoshiai.cn/edge/pkg/tunnel"
 )
 
-var _ tunnel.Transport = (*TCPTransport)(nil)
-
 type TCPDevice struct {
 	conn net.Conn
 	enc  *json.Encoder

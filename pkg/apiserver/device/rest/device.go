@@ -1,8 +1,6 @@
 package rest
 
 import (
-	"net/http"
-
 	"k8s.io/apiserver/pkg/registry/generic"
 	"k8s.io/apiserver/pkg/registry/rest"
 	genericapiserver "k8s.io/apiserver/pkg/server"
@@ -13,11 +11,11 @@ import (
 )
 
 type RESTStorageProvider struct {
-	Transport http.RoundTripper
+	ConnectionInfoGetter ConnectionInfoGetter
 }
 
 func (p RESTStorageProvider) NewRESTStorage(apiResourceConfigSource serverstorage.APIResourceConfigSource, restOptionsGetter generic.RESTOptionsGetter) (genericapiserver.APIGroupInfo, error) {
-	device, deviceStatus, err := devicestore.NewStorage(restOptionsGetter, p.Transport)
+	device, deviceStatus, err := devicestore.NewStorage(restOptionsGetter)
 	if err != nil {
 		return genericapiserver.APIGroupInfo{}, err
 	}
@@ -29,9 +27,8 @@ func (p RESTStorageProvider) NewRESTStorage(apiResourceConfigSource serverstorag
 	if resource := "devices"; apiResourceConfigSource.ResourceEnabled(edgev1.SchemeGroupVersion.WithResource(resource)) {
 		storage[resource] = device
 		storage[resource+"/status"] = deviceStatus
-		storage[resource+"/proxy"] = &ProxyREST{Store: device.Store, ProxyTransport: p.Transport}
-		// storage[resource+"/exec"] = podStorage.Exec
-		// storage[resource+"/portforward"] = podStorage.PortForward
+		storage[resource+"/proxy"] = &ProxyREST{Store: device.Store, DeviceConn: p.ConnectionInfoGetter}
+		storage[resource+"/exec"] = &ExecREST{Store: device.Store, DeviceConn: p.ConnectionInfoGetter}
 	}
 	if len(storage) > 0 {
 		apiGroupInfo.VersionedResourcesStorageMap[edgev1.SchemeGroupVersion.Version] = storage

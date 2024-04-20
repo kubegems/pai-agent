@@ -1,7 +1,7 @@
 package tunnel
 
 import (
-	"log/slog"
+	"k8s.io/klog/v2"
 )
 
 type EventKind int
@@ -31,5 +31,5 @@ func (f EventerFunc) Send(e Event) {
 type LoggerEventer struct{}
 
 func (l *LoggerEventer) Send(e Event) {
-	slog.Info("tunnel event", "event", e)
+	klog.Infof("tunnel event: %v", e)
 }

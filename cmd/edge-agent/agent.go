@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"os"
 	"os/signal"
@@ -9,7 +10,11 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 	"golang.org/x/sync/errgroup"
+	cliflag "k8s.io/component-base/cli/flag"
+	logsv1 "k8s.io/component-base/logs/api/v1"
+	"k8s.io/component-base/version/verflag"
 	"k8s.io/klog/v2"
 	"xiaoshiai.cn/edge/pkg/extensions"
 	"xiaoshiai.cn/edge/pkg/tunnel"
@@ -33,34 +38,36 @@ func NewEdgeAgentCmd() *cobra.Command {
 		`,
 
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if b, _ := cmd.Flags().GetBool("help"); b {
-				return cmd.Help()
+			verflag.PrintAndExitIfRequested()
+			if err := logsv1.ValidateAndApply(options.Logs, nil); err != nil {
+				return err
 			}
+			cliflag.PrintFlags(cmd.Flags())
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-
 			return Run(ctx, options)
 		},
 	}
 	fs := cmd.Flags()
-	fs.StringVar(&options.ID, "device-id", options.ID, "device id")
-	fs.StringVar(&options.Token, "token", options.Token, "device token")
-	fs.StringVar(&options.Upstream, "upstream", options.Upstream, "upstream address")
-	fs.StringVar(&options.TLS.CertFile, "tls-cert", options.TLS.CertFile, "tls cert file")
-	fs.StringVar(&options.TLS.KeyFile, "tls-key", options.TLS.KeyFile, "tls key file")
-	fs.BoolVar(&options.TLS.InsecureSkipVerify, "tls-insecure", options.TLS.InsecureSkipVerify, "tls insecure skip verify")
-	fs.DurationVar(&options.ReportInterval, "report-interval", options.ReportInterval, "report interval")
-	fs.BoolVar(&options.Debug, "debug", options.Debug, "debug mode")
+	verflag.AddFlags(fs)
+	options.AddFlags(fs)
 	return cmd
 }
 
 type Options struct {
-	Debug          bool
 	ID             string // agent id
 	ReportInterval time.Duration
 	Token          string // token to authenticate
 	Upstream       string
-	TLS            *tunnel.TLSOptions
+	Logs           *logsv1.LoggingConfiguration
+}
+
+func (o *Options) AddFlags(fs *pflag.FlagSet) {
+	fs.DurationVar(&o.ReportInterval, "report-interval", 10*time.Second, "report interval")
+	fs.StringVar(&o.ID, "id", o.ID, "edge device id")
+	fs.StringVar(&o.Token, "token", o.Token, "edge device token")
+	fs.StringVar(&o.Upstream, "upstream", o.Upstream, "upstream address")
+	logsv1.AddFlags(o.Logs, fs)
 }
 
 func NewDefaultOptions() *Options {
@@ -69,31 +76,43 @@ func NewDefaultOptions() *Options {
 		Token:          "",
 		ReportInterval: 10 * time.Second,
 		Upstream:       "",
-		TLS:            nil,
+		Logs:           logsv1.NewLoggingConfiguration(),
 	}
 }
 
 func Run(ctx context.Context, options *Options) error {
-	transport := grpc.NewTransport()
+	if options.Upstream == "" {
+		return fmt.Errorf("upstream is required")
+	}
 	manager, err := tunnel.NewManager(options.ID, &tunnel.Options{})
 	if err != nil {
 		return err
 	}
-	extensions := extensions.NewDefaultExtensionHost(manager, &extensions.Options{ReportInterval: options.ReportInterval})
+	ext := extensions.NewDefaultExtensionHost(manager, &extensions.Options{ReportInterval: options.ReportInterval})
+
+	ext.Install(
+		&extensions.HTTPProxyExtension{},
+	)
 
 	eg, ctx := errgroup.WithContext(ctx)
 	eg.Go(func() error {
+		tlsConfig := &tls.Config{InsecureSkipVerify: true}
 		return tunnel.Retry(ctx, func(ctx context.Context) error {
 			klog.Infof("connecting upstream: %s", options.Upstream)
-			dev, err := transport.Open(ctx, options.Upstream, options.TLS.ToTLSConfig())
+			dev, err := grpc.Open(ctx, options.Upstream, tlsConfig)
 			if err != nil {
+				klog.Errorf("failed to connect upstream: %s", err)
 				return err
 			}
-			return manager.Connect(ctx, dev, tunnel.ConnectOptions{IsUpstream: true, Token: options.Token})
+			if err := manager.Connect(ctx, dev, tunnel.ConnectOptions{IsUpstream: true, Token: options.Token}); err != nil {
+				klog.Errorf("failed to connect upstream: %s", err)
+				return err
+			}
+			return nil
 		})
 	})
 	eg.Go(func() error {
-		return extensions.Run(ctx)
+		return ext.Run(ctx)
 	})
 	return eg.Wait()
 }

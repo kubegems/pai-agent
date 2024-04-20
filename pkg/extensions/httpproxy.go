@@ -1,15 +1,18 @@
 package extensions
 
 import (
-	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/http/httputil"
+	"net/url"
+	"strings"
 	"sync"
 
 	"golang.org/x/sync/errgroup"
-	"xiaoshiai.cn/edge/pkg/tunnel"
+	utilnet "k8s.io/apimachinery/pkg/util/net"
+	"k8s.io/apimachinery/pkg/util/proxy"
+	"k8s.io/klog/v2"
 )
 
 var _ Extension = (*HTTPProxyExtension)(nil)
@@ -21,16 +24,42 @@ type HTTPProxyExtension struct {
 
 // HandleRequest implements Extension.
 func (h *HTTPProxyExtension) HandleRequest(w http.ResponseWriter, r *http.Request) {
-	if r.Method == "CONNECT" {
-		h.connect(w, r)
-		return
+	// if r.Method == "CONNECT" {
+	// 	h.connect(w, r)
+	// 	return
+	// }
+	p := strings.TrimPrefix(r.URL.Path, "/proxy")
+	pathfragments := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	addrstr, leftpath := pathfragments[0], strings.Join(pathfragments[1:], "/")
+	svcScheme, svcName, portStr, valid := utilnet.SplitSchemeNamePort(addrstr)
+	if !valid {
+		http.Error(w, fmt.Sprintf("invalid service request %q", p), http.StatusBadRequest)
 	}
-	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	dest := &url.URL{
+		Scheme: svcScheme,
+		Host: func() string {
+			if portStr != "" {
+				return net.JoinHostPort(svcName, portStr)
+			}
+			return svcName
+		}(),
+		Path: leftpath,
+	}
+	handler := proxy.NewUpgradeAwareHandler(dest,
+		nil, false, false, proxy.NewErrorResponder(&responsder{}))
+	handler.UseLocationHost = true
+	handler.ServeHTTP(w, r)
+}
+
+type responsder struct{}
+
+func (r responsder) Error(err error) {
+	klog.Errorf("proxy error: %s", err)
 }
 
 // Name implements Extension.
 func (h *HTTPProxyExtension) Name() string {
-	return "http-proxy"
+	return "proxy"
 }
 
 func (h *HTTPProxyExtension) connect(w http.ResponseWriter, r *http.Request) {
@@ -66,33 +95,4 @@ func (h *HTTPProxyExtension) connect(w http.ResponseWriter, r *http.Request) {
 	if err := wg.Wait(); err != nil {
 		return
 	}
-}
-
-type HTTPProxyRelay struct {
-	man       tunnel.Manager
-	transport http.RoundTripper
-	rp        *httputil.ReverseProxy
-}
-
-func NewHTTPProxyRelay(man tunnel.Manager) *HTTPProxyRelay {
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			network = tunnel.NetworkTunnel
-			return man.Dial(ctx, network, addr)
-		},
-	}
-	return &HTTPProxyRelay{
-		man:       man,
-		transport: transport,
-	}
-}
-
-func (p HTTPProxyRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	rp := httputil.ReverseProxy{
-		Transport: p.transport,
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetXForwarded()
-		},
-	}
-	rp.ServeHTTP(w, r)
 }

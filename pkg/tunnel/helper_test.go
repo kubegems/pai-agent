@@ -3,7 +3,6 @@ package tunnel
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"testing"
 	"time"
 )
@@ -24,7 +23,6 @@ func TestRetry(t *testing.T) {
 	var counter int
 	fn2 := func(ctx context.Context) error {
 		counter++
-		slog.Info("Retrying", "counter", counter)
 		if counter == 3 || counter == 8 {
 			time.Sleep(15 * time.Second)
 		}

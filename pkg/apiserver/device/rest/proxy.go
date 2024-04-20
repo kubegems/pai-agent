@@ -7,9 +7,7 @@ import (
 	"net/url"
 
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/apimachinery/pkg/util/httpstream/wsstream"
-	"k8s.io/apimachinery/pkg/util/net"
 	"k8s.io/apimachinery/pkg/util/proxy"
 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
 	"k8s.io/apiserver/pkg/registry/rest"
@@ -21,21 +19,36 @@ import (
 	"k8s.io/kubernetes/pkg/kubelet/client"
 	"k8s.io/kubernetes/pkg/registry/core/pod"
 	edgev1 "xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1"
+	"xiaoshiai.cn/edge/pkg/tunnel"
 )
 
 type ConnectionInfoGetter interface {
 	GetConnectionInfo(ctx context.Context, deviceName string) (*ConnectionInfo, error)
 }
 
+type DeviceConnectionInfos struct {
+	Manager tunnel.Manager
+}
+
+func (c DeviceConnectionInfos) GetConnectionInfo(ctx context.Context, deviceName string) (*ConnectionInfo, error) {
+	return &ConnectionInfo{
+		URL: &url.URL{
+			Scheme: "http",
+			Host:   deviceName + ":80",
+		},
+		Transport: c.Manager.Transport(),
+	}, nil
+}
+
 type ConnectionInfo struct {
-	Stream httpstream.Connection
+	URL       *url.URL
+	Transport http.RoundTripper
 }
 
 // ProxyREST implements the proxy subresource for a Pod
 type ProxyREST struct {
-	Store          *genericregistry.Store
-	ProxyTransport http.RoundTripper
-	DeviceConn     ConnectionInfoGetter
+	Store      *genericregistry.Store
+	DeviceConn ConnectionInfoGetter
 }
 
 // Implement Connecter
@@ -65,92 +78,35 @@ func (r *ProxyREST) NewConnectOptions() (runtime.Object, bool, string) {
 }
 
 // Connect returns a handler for the device proxy
-func (r *ProxyREST) Connect(ctx context.Context, id string, opts runtime.Object, responder rest.Responder) (http.Handler, error) {
+func (r *ProxyREST) Connect(ctx context.Context, name string, opts runtime.Object, responder rest.Responder) (http.Handler, error) {
 	proxyOpts, ok := opts.(*edgev1.DeviceProxyOptions)
 	if !ok {
 		return nil, fmt.Errorf("Invalid options object: %#v", opts)
 	}
-	location, transport, err := pod.ResourceLocation(ctx, r.Store, r.ProxyTransport, id)
+	info, err := r.DeviceConn.GetConnectionInfo(ctx, name)
 	if err != nil {
 		return nil, err
 	}
-	location.Path = net.JoinPreservingTrailingSlash(location.Path, proxyOpts.Path)
-	// Return a proxy handler that uses the desired transport, wrapped with additional proxy handling (to get URL rewriting, X-Forwarded-* headers, etc)
+	location, transport := info.URL, info.Transport
+	location.Path = "/proxy" + proxyOpts.Path
+
 	return newThrottledUpgradeAwareProxyHandler(location, transport, true, false, responder), nil
 }
 
 // Support both GET and POST methods. We must support GET for browsers that want to use WebSockets.
 var upgradeableMethods = []string{"GET", "POST"}
 
-// AttachREST implements the attach subresource for a Pod
-type AttachREST struct {
-	Store       *genericregistry.Store
-	KubeletConn client.ConnectionInfoGetter
-}
-
-// Implement Connecter
-var _ = rest.Connecter(&AttachREST{})
-
-// New creates a new podAttachOptions object.
-func (r *AttachREST) New() runtime.Object {
-	return &api.PodAttachOptions{}
-}
-
-// Destroy cleans up resources on shutdown.
-func (r *AttachREST) Destroy() {
-	// Given that underlying store is shared with REST,
-	// we don't destroy it here explicitly.
-}
-
-// Connect returns a handler for the pod exec proxy
-func (r *AttachREST) Connect(ctx context.Context, name string, opts runtime.Object, responder rest.Responder) (http.Handler, error) {
-	attachOpts, ok := opts.(*api.PodAttachOptions)
-	if !ok {
-		return nil, fmt.Errorf("Invalid options object: %#v", opts)
-	}
-	location, transport, err := pod.AttachLocation(ctx, r.Store, r.KubeletConn, name, attachOpts)
-	if err != nil {
-		return nil, err
-	}
-	handler := newThrottledUpgradeAwareProxyHandler(location, transport, false, true, responder)
-	if utilfeature.DefaultFeatureGate.Enabled(features.TranslateStreamCloseWebsocketRequests) {
-		// Wrap the upgrade aware handler to implement stream translation
-		// for WebSocket/V5 upgrade requests.
-		streamOptions := translator.Options{
-			Stdin:  attachOpts.Stdin,
-			Stdout: attachOpts.Stdout,
-			Stderr: attachOpts.Stderr,
-			Tty:    attachOpts.TTY,
-		}
-		maxBytesPerSec := capabilities.Get().PerConnectionBandwidthLimitBytesPerSec
-		streamtranslator := translator.NewStreamTranslatorHandler(location, transport, maxBytesPerSec, streamOptions)
-		handler = translator.NewTranslatingHandler(handler, streamtranslator, wsstream.IsWebSocketRequestWithStreamCloseProtocol)
-	}
-	return handler, nil
-}
-
-// NewConnectOptions returns the versioned object that represents exec parameters
-func (r *AttachREST) NewConnectOptions() (runtime.Object, bool, string) {
-	return &api.PodAttachOptions{}, false, ""
-}
-
-// ConnectMethods returns the methods supported by exec
-func (r *AttachREST) ConnectMethods() []string {
-	return upgradeableMethods
-}
-
 // ExecREST implements the exec subresource for a Pod
 type ExecREST struct {
-	Store       *genericregistry.Store
-	KubeletConn client.ConnectionInfoGetter
+	Store      *genericregistry.Store
+	DeviceConn ConnectionInfoGetter
 }
 
 // Implement Connecter
 var _ = rest.Connecter(&ExecREST{})
 
-// New creates a new podExecOptions object.
 func (r *ExecREST) New() runtime.Object {
-	return &api.PodExecOptions{}
+	return &edgev1.DeviceExecOptions{}
 }
 
 // Destroy cleans up resources on shutdown.
@@ -161,14 +117,17 @@ func (r *ExecREST) Destroy() {
 
 // Connect returns a handler for the pod exec proxy
 func (r *ExecREST) Connect(ctx context.Context, name string, opts runtime.Object, responder rest.Responder) (http.Handler, error) {
-	execOpts, ok := opts.(*api.PodExecOptions)
+	execOpts, ok := opts.(*edgev1.DeviceExecOptions)
 	if !ok {
 		return nil, fmt.Errorf("invalid options object: %#v", opts)
 	}
-	location, transport, err := pod.ExecLocation(ctx, r.Store, r.KubeletConn, name, execOpts)
+	info, err := r.DeviceConn.GetConnectionInfo(ctx, name)
 	if err != nil {
 		return nil, err
 	}
+	location, transport := info.URL, info.Transport
+	location.Path = "/exec"
+
 	handler := newThrottledUpgradeAwareProxyHandler(location, transport, false, true, responder)
 	if utilfeature.DefaultFeatureGate.Enabled(features.TranslateStreamCloseWebsocketRequests) {
 		// Wrap the upgrade aware handler to implement stream translation
@@ -188,7 +147,7 @@ func (r *ExecREST) Connect(ctx context.Context, name string, opts runtime.Object
 
 // NewConnectOptions returns the versioned object that represents exec parameters
 func (r *ExecREST) NewConnectOptions() (runtime.Object, bool, string) {
-	return &api.PodExecOptions{}, false, ""
+	return &edgev1.DeviceExecOptions{}, false, ""
 }
 
 // ConnectMethods returns the methods supported by exec
@@ -242,6 +201,6 @@ func (r *PortForwardREST) Connect(ctx context.Context, name string, opts runtime
 
 func newThrottledUpgradeAwareProxyHandler(location *url.URL, transport http.RoundTripper, wrapTransport, upgradeRequired bool, responder rest.Responder) http.Handler {
 	handler := proxy.NewUpgradeAwareHandler(location, transport, wrapTransport, upgradeRequired, proxy.NewErrorResponder(responder))
-	handler.MaxBytesPerSec = capabilities.Get().PerConnectionBandwidthLimitBytesPerSec
+	// handler.MaxBytesPerSec = capabilities.Get().PerConnectionBandwidthLimitBytesPerSec
 	return handler
 }

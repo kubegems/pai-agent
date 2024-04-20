@@ -1,7 +1,6 @@
 package storage
 
 import (
-	"net/http"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,7 +20,7 @@ type REST struct {
 }
 
 // NewStorage returns a RESTStorage object that will work against pods.
-func NewStorage(optsGetter generic.RESTOptionsGetter, proxyTransport http.RoundTripper) (*REST, *StatusREST, error) {
+func NewStorage(optsGetter generic.RESTOptionsGetter) (*REST, *StatusREST, error) {
 	store := &genericregistry.Store{
 		NewFunc:                   func() runtime.Object { return &edgev1.Device{} },
 		NewListFunc:               func() runtime.Object { return &edgev1.DeviceList{} },
@@ -34,7 +33,6 @@ func NewStorage(optsGetter generic.RESTOptionsGetter, proxyTransport http.RoundT
 		DeleteStrategy:      registrydevice.Strategy,
 		ReturnDeletedObject: true,
 
-		// TableConvertor: printerstorage.NewDefaultTableConvertor{TableGenerator: printers.NewTableGenerator().With(AddHandlers)},
 		TableConvertor: rest.NewDefaultTableConvertor(edgev1.Resource("devices")),
 	}
 	options := &generic.StoreOptions{

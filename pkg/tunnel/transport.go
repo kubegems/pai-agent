@@ -1,15 +1,8 @@
 package tunnel
 
 import (
-	"context"
-	"crypto/tls"
 	"encoding/json"
 )
-
-type Transport interface {
-	Listen(ctx context.Context, addr string, tls *tls.Config, accept func(Device)) error
-	Open(ctx context.Context, addr string, tls *tls.Config) (Device, error)
-}
 
 type Interface interface {
 	Device
