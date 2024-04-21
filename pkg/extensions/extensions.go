@@ -2,8 +2,8 @@ package extensions
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -18,13 +18,6 @@ type Extension interface {
 	Name() string
 	HandleRequest(w http.ResponseWriter, r *http.Request)
 }
-
-type ExtensionHost interface {
-	Install(ext ...Extension)
-	Run(ctx context.Context) error
-}
-
-var _ ExtensionHost = (*DefaultExtensionHost)(nil)
 
 type Options struct {
 	ReportInterval time.Duration
@@ -64,10 +57,11 @@ func (d *DefaultExtensionHost) Install(exts ...Extension) {
 	}
 }
 
-func (d *DefaultExtensionHost) Run(ctx context.Context) error {
+func (d *DefaultExtensionHost) Run(ctx context.Context, tlscfg *tls.Config) error {
 	eg, ctx := errgroup.WithContext(ctx)
 	eg.Go(func() error {
-		return d.listen(ctx)
+		klog.Info("starting extension host")
+		return d.man.Serve(ctx, tlscfg, d.handler())
 	})
 	if d.options.ReportInterval != 0 {
 		klog.Info("report interval is set, start reporting")
@@ -76,28 +70,6 @@ func (d *DefaultExtensionHost) Run(ctx context.Context) error {
 		})
 	}
 	return eg.Wait()
-}
-
-func (d *DefaultExtensionHost) listen(ctx context.Context) error {
-	klog.Info("starting extension host")
-	ln, err := d.man.Listen(tunnel.NetworkTunnel, ":80")
-	if err != nil {
-		return err
-	}
-	defer ln.Close()
-	klog.Infof("extension host listening on %s", ln.Addr())
-
-	srv := &http.Server{
-		Handler: d.handler(),
-		BaseContext: func(l net.Listener) context.Context {
-			return ctx
-		},
-	}
-	go func() {
-		<-ctx.Done()
-		srv.Shutdown(ctx)
-	}()
-	return srv.Serve(ln)
 }
 
 func (d *DefaultExtensionHost) handler() http.Handler {
@@ -125,13 +97,13 @@ func (s *DefaultExtensionHost) runReport(ctx context.Context, interval time.Dura
 			return ctx.Err()
 		case <-timer.C:
 			data := ReportContent{
-				Address:    s.man.LocalAddress(),
+				Address:    s.man.LocalAddr().String(),
 				Capability: maps.Keys(s.svcs),
 			}
 			if s.getmeta != nil {
 				data.Metadata = s.getmeta()
 			}
-			for _, iface := range s.man.DefaultInterfaces() {
+			for _, iface := range s.man.Interfaces(tunnel.WithUpstream()) {
 				if err := JSONPost(s.cli, ctx, iface.Addr(), "report", data); err != nil {
 					klog.Error("report failed", err)
 				}

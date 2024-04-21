@@ -15,7 +15,7 @@ const (
 type Event struct {
 	Kind EventKind
 	Addr string
-	Via  string
+	Via  []string
 }
 
 type Eventer interface {

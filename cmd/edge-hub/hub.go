@@ -20,6 +20,7 @@ import (
 	logsv1 "k8s.io/component-base/logs/api/v1"
 	"k8s.io/component-base/version/verflag"
 	"k8s.io/klog/v2"
+	"xiaoshiai.cn/edge/pkg/apiserver"
 	"xiaoshiai.cn/edge/pkg/extensions"
 	"xiaoshiai.cn/edge/pkg/tunnel"
 	"xiaoshiai.cn/edge/pkg/tunnel/transport/grpc"
@@ -110,12 +111,16 @@ func Run(ctx context.Context, options *Options) error {
 		return err
 	}
 
-	devauthn := &AskUpstreamAuthenticator{}
-	man, err := tunnel.NewManager(options.ID, &tunnel.Options{Authenticator: devauthn})
+	tlsConfig, err := apiserver.TlsConfigFrom(ctx, secureServingInfo)
 	if err != nil {
 		return err
 	}
-	devauthn.man = man
+
+	man, err := tunnel.NewManager(ctx, options.ID, &tunnel.Options{})
+	if err != nil {
+		return err
+	}
+	man.Authn = &AskUpstreamAuthenticator{man: man}
 
 	onAccept := func(d tunnel.Device) {
 		if err := man.Connect(ctx, d, tunnel.ConnectOptions{}); err != nil {
@@ -143,10 +148,10 @@ func Run(ctx context.Context, options *Options) error {
 		return nil
 	})
 	eg.Go(func() error {
-		tlsConfig := &tls.Config{InsecureSkipVerify: true}
+		clientTlsConfig := &tls.Config{InsecureSkipVerify: true}
 		return tunnel.Retry(ctx, func(ctx context.Context) error {
 			klog.Infof("connecting upstream %s", options.Upstream.Addr)
-			dev, err := grpc.Open(ctx, options.Upstream.Addr, tlsConfig)
+			dev, err := grpc.Open(ctx, options.Upstream.Addr, clientTlsConfig)
 			if err != nil {
 				klog.Errorf("open upstream error: %v", err)
 				return err
@@ -163,14 +168,15 @@ func Run(ctx context.Context, options *Options) error {
 		})
 	})
 	eg.Go(func() error {
-		return ext.Run(ctx)
+		return ext.Run(ctx, tlsConfig)
 	})
 	return eg.Wait()
 }
 
 func forwardReport(ctx context.Context, man tunnel.Manager, data extensions.ReportContent) error {
+	data.Via = append(data.Via, man.LocalAddr().String())
 	cli := &http.Client{Transport: man.Transport()}
-	for _, iface := range man.DefaultInterfaces() {
+	for _, iface := range man.Interfaces(tunnel.WithUpstream()) {
 		extensions.JSONPost(cli, ctx, iface.Addr(), "report", data)
 	}
 	return nil
@@ -185,7 +191,7 @@ func (a *AskUpstreamAuthenticator) Authentication(ctx context.Context, id, chall
 	if options.IsUpstream {
 		return nil
 	}
-	ifaces := a.man.Interfaces()
+	ifaces := a.man.Interfaces(tunnel.WithUpstream())
 	if len(ifaces) == 0 {
 		return nil
 	}

@@ -50,7 +50,7 @@ type RouteableInterface struct {
 	peers    map[string]struct{}
 }
 
-func (r *DefaultManager) updateRouter(from Interface, pkt *Packet) {
+func (r *DefaultManager) updateRouter(from Interface, pkt Packet) {
 	src := pkt.Src
 	iface, ok := r.ifaces.Get(src)
 	if !ok {
@@ -72,7 +72,7 @@ func (r *DefaultManager) updateRouter(from Interface, pkt *Packet) {
 			iface.peers[peer] = struct{}{}
 			r.sendevent(Event{
 				Addr: peer,
-				Via:  from.Addr(),
+				Via:  []string{from.Addr()},
 				Kind: EventKindConnected,
 			})
 		}
@@ -81,7 +81,7 @@ func (r *DefaultManager) updateRouter(from Interface, pkt *Packet) {
 			delete(iface.peers, peer)
 			r.sendevent(Event{
 				Addr: peer,
-				Via:  from.Addr(),
+				Via:  []string{from.Addr()},
 				Kind: EventKindDisconnected,
 			})
 		}
@@ -89,8 +89,8 @@ func (r *DefaultManager) updateRouter(from Interface, pkt *Packet) {
 }
 
 func (r *DefaultManager) sendevent(e Event) {
-	if r.eventer != nil {
-		r.eventer.Send(e)
+	if r.Eventer != nil {
+		r.Eventer.Send(e)
 	}
 }
 
@@ -105,13 +105,13 @@ func (r *DefaultManager) serve(ctx context.Context, iface Interface, options Con
 	r.onDevChange(iface, true)
 	defer r.onDevChange(iface, false)
 
-	pkt := &Packet{}
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		default:
-			if err := iface.Recv(pkt); err != nil {
+			pkt := Packet{}
+			if err := iface.Recv(&pkt); err != nil {
 				return err
 			}
 			r.input(iface, pkt)
@@ -155,11 +155,6 @@ func (r *DefaultManager) peers(exclude Interface) []string {
 
 func (r *DefaultManager) onDevChange(iface Interface, online bool) {
 	r.routeChanged(iface, online)
-	if !online {
-		if r.local != nil {
-			r.local.onDeviceLost(iface)
-		}
-	}
 	if online {
 		r.sendevent(Event{
 			Addr: iface.Addr(),
@@ -179,7 +174,7 @@ func (r *DefaultManager) routeChanged(changed Interface, online bool) {
 			return true
 		}
 		value.Send(&Packet{
-			Src:  r.local.addr,
+			Src:  r.laddr.String(),
 			Dest: value.Addr(),
 			Kind: PacketKindRoute,
 			Data: enc(RouteData{
@@ -197,11 +192,11 @@ func (r *DefaultManager) routeChanged(changed Interface, online bool) {
 	})
 }
 
-func (r *DefaultManager) input(from Interface, pkt *Packet) {
+func (r *DefaultManager) input(from Interface, pkt Packet) {
 	if pkt.Kind == PacketKindUnknown {
 		return
 	}
-	if pkt.Dest == "" || pkt.Dest == r.local.addr {
+	if pkt.Dest == "" || pkt.Dest == r.laddr.String() {
 		r.localInput(from, pkt)
 		klog.V(5).Infof("local input, src=%s dest=%s", pkt.Src, pkt.Dest)
 		return
@@ -211,20 +206,22 @@ func (r *DefaultManager) input(from Interface, pkt *Packet) {
 		r.drop(from, pkt)
 		return
 	}
-	via.Send(pkt)
+	via.Send(&pkt)
 }
 
-func (r *DefaultManager) localInput(from Interface, pkt *Packet) {
+func (r *DefaultManager) localInput(from Interface, pkt Packet) {
 	switch pkt.Kind {
 	case PacketKindRoute:
 		r.updateRouter(from, pkt)
 	case PacketKindCtrl:
 		// ignore
 	case PacketKindData:
-		data := PacketDecode(pkt, &ConnData{})
-		connmeta := connmeta{src: pkt.Src, dest: pkt.Dest, localport: data.SrcPort, destport: data.DestPort}
-		r.local.recv(connmeta, data.Kind, data.Data, data.Error)
+		r.recvPacket(from, pkt)
 	}
+}
+
+func (r *DefaultManager) recvPacket(_ Interface, pkt Packet) {
+	r.mainPacketConn.recv(pkt)
 }
 
 func (r *DefaultManager) find(dest string) Interface {
@@ -252,9 +249,9 @@ func (r *DefaultManager) find(dest string) Interface {
 	return nil
 }
 
-func (r *DefaultManager) drop(from Interface, pkt *Packet) {
+func (r *DefaultManager) drop(from Interface, pkt Packet) {
 	klog.V(5).Infof("drop packet, src=%s, dest=%s", pkt.Src, pkt.Dest)
-	from.Send(PacketEncode(pkt, PacketKindCtrl, from.Addr(), pkt.Src, ControlData{
+	from.Send(PacketEncode(&pkt, PacketKindCtrl, from.Addr(), pkt.Src, ControlData{
 		Reason:  ControlDataReasonDestinationNotExist,
 		Message: "destination not found",
 	}))
@@ -263,7 +260,7 @@ func (r *DefaultManager) drop(from Interface, pkt *Packet) {
 func (r *DefaultManager) output(pkt *Packet) error {
 	klog.V(5).Infof("local out packet, src=%s, dest=%s", pkt.Src, pkt.Dest)
 	if pkt.Src == "" {
-		pkt.Src = r.local.addr
+		pkt.Src = r.laddr.String()
 	}
 	via := r.find(pkt.Dest)
 	if via == nil {

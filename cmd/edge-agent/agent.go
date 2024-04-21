@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 	"golang.org/x/sync/errgroup"
+	certutil "k8s.io/client-go/util/cert"
 	cliflag "k8s.io/component-base/cli/flag"
 	logsv1 "k8s.io/component-base/logs/api/v1"
 	"k8s.io/component-base/version/verflag"
@@ -84,7 +85,18 @@ func Run(ctx context.Context, options *Options) error {
 	if options.Upstream == "" {
 		return fmt.Errorf("upstream is required")
 	}
-	manager, err := tunnel.NewManager(options.ID, &tunnel.Options{})
+	cert, key, err := certutil.GenerateSelfSignedCertKey(options.ID, nil, nil)
+	if err != nil {
+		return err
+	}
+	certificate, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		return err
+	}
+
+	tlsConfig := &tls.Config{Certificates: []tls.Certificate{certificate}}
+
+	manager, err := tunnel.NewManager(ctx, options.ID, &tunnel.Options{})
 	if err != nil {
 		return err
 	}
@@ -96,10 +108,10 @@ func Run(ctx context.Context, options *Options) error {
 
 	eg, ctx := errgroup.WithContext(ctx)
 	eg.Go(func() error {
-		tlsConfig := &tls.Config{InsecureSkipVerify: true}
+		clientTlsConfig := &tls.Config{InsecureSkipVerify: true}
 		return tunnel.Retry(ctx, func(ctx context.Context) error {
 			klog.Infof("connecting upstream: %s", options.Upstream)
-			dev, err := grpc.Open(ctx, options.Upstream, tlsConfig)
+			dev, err := grpc.Open(ctx, options.Upstream, clientTlsConfig)
 			if err != nil {
 				klog.Errorf("failed to connect upstream: %s", err)
 				return err
@@ -112,7 +124,7 @@ func Run(ctx context.Context, options *Options) error {
 		})
 	})
 	eg.Go(func() error {
-		return ext.Run(ctx)
+		return ext.Run(ctx, tlsConfig)
 	})
 	return eg.Wait()
 }

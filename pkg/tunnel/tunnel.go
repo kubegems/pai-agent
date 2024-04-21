@@ -41,7 +41,7 @@ func PacketEncode(pkt *Packet, kind PacketKind, src, dest string, data any) *Pac
 	return pkt
 }
 
-func PacketDecode[T any](pkt *Packet, into T) T {
+func PacketDecode[T any](pkt Packet, into T) T {
 	_ = json.Unmarshal(pkt.Data, into)
 	return into
 }

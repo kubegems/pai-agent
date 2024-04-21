@@ -13,7 +13,7 @@ func JSONPost(cli *http.Client, ctx context.Context, dest, name string, data any
 	if err != nil {
 		return err
 	}
-	url := fmt.Sprintf("http://%s/%s", dest, name)
+	url := fmt.Sprintf("https://%s/%s", dest, name)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(json))
 	if err != nil {

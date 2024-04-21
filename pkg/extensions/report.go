@@ -10,6 +10,7 @@ type ReportContent struct {
 	Address    string
 	Metadata   map[string]string
 	Capability []string
+	Via        []string
 }
 
 type OnReportFunc func(ctx context.Context, from string, dis ReportContent) error

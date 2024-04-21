@@ -57,7 +57,7 @@ func AuthDevice(ctx context.Context, auth Authenticator, id string, token string
 		if pkt.Kind != PacketKindAuth {
 			return fmt.Errorf("invalid packet kind")
 		}
-		challege = PacketDecode(pkt, challege)
+		challege = PacketDecode(*pkt, challege)
 		klog.V(3).Infof("recv challenge identifier %s,code %d,data %s", challege.Identifier, challege.Code, challege.Data)
 		if challege.Code != code {
 			if code == ChallengeCodeFail {

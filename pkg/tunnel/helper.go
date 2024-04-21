@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"math"
 	"net"
@@ -204,4 +205,14 @@ func (b *BitMap) Clear(n int) {
 	b.lock.Lock()
 	defer b.lock.Unlock()
 	b.bits[n>>6] &^= 1 << (n & 63)
+}
+
+func enc(data any) []byte {
+	json, _ := json.Marshal(data)
+	return json
+}
+
+func dec[T any](data []byte, into T) T {
+	json.Unmarshal(data, into)
+	return into
 }

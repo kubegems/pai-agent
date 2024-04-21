@@ -19,7 +19,6 @@ import (
 	"k8s.io/kubernetes/pkg/kubelet/client"
 	"k8s.io/kubernetes/pkg/registry/core/pod"
 	edgev1 "xiaoshiai.cn/edge/pkg/apis/edge.xiaoshiai.cn/v1"
-	"xiaoshiai.cn/edge/pkg/tunnel"
 )
 
 type ConnectionInfoGetter interface {
@@ -27,17 +26,11 @@ type ConnectionInfoGetter interface {
 }
 
 type DeviceConnectionInfos struct {
-	Manager tunnel.Manager
+	Transport http.RoundTripper
 }
 
 func (c DeviceConnectionInfos) GetConnectionInfo(ctx context.Context, deviceName string) (*ConnectionInfo, error) {
-	return &ConnectionInfo{
-		URL: &url.URL{
-			Scheme: "http",
-			Host:   deviceName + ":80",
-		},
-		Transport: c.Manager.Transport(),
-	}, nil
+	return &ConnectionInfo{URL: &url.URL{Scheme: "https", Host: deviceName}, Transport: c.Transport}, nil
 }
 
 type ConnectionInfo struct {

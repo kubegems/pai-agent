@@ -153,10 +153,12 @@ func (c *DeviceController) consumeEvent(ctx context.Context) error {
 			case tunnel.EventKindConnected:
 				klog.Infof("device connected: %s", e.Addr)
 				updated.Status.Tunnel.Status = edgev1.ConnectStatusConnected
+				updated.Status.Tunnel.Via = e.Via
 				updated.Status.Tunnel.OnlineTimestamp = ptr.To(metav1.Now())
 			case tunnel.EventKindDisconnected:
 				klog.Infof("device disconnected: %s", e.Addr)
 				updated.Status.Tunnel.Status = edgev1.ConnectStatusDisconnected
+				updated.Status.Tunnel.Via = nil
 				updated.Status.Tunnel.OfflineTimestamp = ptr.To(metav1.Now())
 			}
 			if err := c.cli.Status().Patch(ctx, updated, client.MergeFrom(device)); err != nil {
@@ -179,6 +181,9 @@ func (c *DeviceController) consumeReport(ctx context.Context) error {
 			updated.Status.Capability.Capability = data.Capability
 			updated.Status.Capability.Metadata = data.Metadata
 			updated.Status.Capability.ReportedAt = ptr.To(metav1.Now())
+			if len(data.Via) != 0 {
+				updated.Status.Tunnel.Via = data.Via
+			}
 			if err := c.cli.Status().Patch(ctx, updated, client.MergeFrom(device)); err != nil {
 				klog.Errorf("patch device status failed: %v", err)
 			}

@@ -2,23 +2,41 @@ package tunnel
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
 	"time"
+
+	"github.com/quic-go/quic-go"
 )
 
-const NetworkTunnel = "tunnel"
+var EdgeRootAddr = EdgeAddr{Addr: "00000000-0000-0000-0000-000000000000"}
+
+const NetworkEdge = "edge"
+
+type ListInterfaceOptions struct {
+	IsUpstream bool
+}
+
+type ListInterfaceOption func(o *ListInterfaceOptions)
+
+func WithUpstream() ListInterfaceOption {
+	return func(o *ListInterfaceOptions) {
+		o.IsUpstream = true
+	}
+}
 
 type Manager interface {
-	Dial(ctx context.Context, network, addr string) (net.Conn, error)
-	Listen(network, address string) (net.Listener, error)
 	Connect(ctx context.Context, dev Device, options ConnectOptions) error
-	Interfaces() []Interface
-	LocalAddress() string
-	DefaultInterfaces() []Interface
+	Interfaces(options ...ListInterfaceOption) []Interface
+	LocalAddr() net.Addr
+
+	Serve(ctx context.Context, tlsConfig *tls.Config, handler http.Handler) error
 	Transport() http.RoundTripper
 }
+
+type Dialer struct{}
 
 type ConnectOptions struct {
 	Token                  string
@@ -26,80 +44,64 @@ type ConnectOptions struct {
 	IsUpstream             bool
 }
 
-type Options struct {
-	Authenticator Authenticator
-	Eventer       Eventer
-}
+type Options struct{}
 
-func NewManager(addr string, options *Options) (*DefaultManager, error) {
+func NewManager(ctx context.Context, addr string, options *Options) (*DefaultManager, error) {
 	if addr == "" {
 		return nil, errors.New("addr is empty")
 	}
 	m := &DefaultManager{
-		ifaces:  NewDict[string, *RouteableInterface](),
-		authn:   options.Authenticator,
-		eventer: options.Eventer,
+		ifaces: NewDict[string, *RouteableInterface](),
+		laddr:  EdgeAddr{Addr: addr},
 	}
-	m.local = NewLocal(addr, m.output)
+	m.mainPacketConn = &PacketConn{
+		rx:     make(chan Packet),
+		local:  m,
+		laddr:  EdgeAddr{Addr: addr},
+		closed: ctx.Done(),
+	}
 	return m, nil
 }
 
 var _ Manager = (*DefaultManager)(nil)
 
 type DefaultManager struct {
-	authn   Authenticator
-	eventer Eventer
-	ifaces  *Dict[string, *RouteableInterface]
-	local   *LocalInterface
+	Authn          Authenticator
+	Eventer        Eventer
+	ifaces         *Dict[string, *RouteableInterface]
+	laddr          net.Addr
+	mainPacketConn *PacketConn
+	http3Transport http.RoundTripper
+	quickTransport *quic.Transport
 }
 
-// Transport implements Manager.
-func (c *DefaultManager) Transport() http.RoundTripper {
-	return &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			network = NetworkTunnel
-			return c.Dial(ctx, network, addr)
-		},
+func (c *DefaultManager) LocalAddr() net.Addr {
+	return c.laddr
+}
+
+func (d *DefaultManager) Interfaces(opts ...ListInterfaceOption) []Interface {
+	opt := &ListInterfaceOptions{}
+	for _, o := range opts {
+		o(opt)
 	}
-}
 
-// Address implements Manager.
-func (c *DefaultManager) LocalAddress() string {
-	return c.local.addr
-}
-
-// DefaultInterfaces implements Manager.
-func (c *DefaultManager) DefaultInterfaces() []Interface {
-	items := []Interface{}
-	for _, iface := range c.ifaces.Values() {
-		if iface.isdeault {
-			items = append(items, iface)
-		}
-	}
-	return items
-}
-
-// Dial implements Manager.
-func (c *DefaultManager) Dial(ctx context.Context, network string, addr string) (net.Conn, error) {
-	return c.local.Dial(ctx, network, addr)
-}
-
-// Listen implements Manager.
-func (c *DefaultManager) Listen(network string, address string) (net.Listener, error) {
-	return c.local.Listen(network, address)
-}
-
-func (d *DefaultManager) Interfaces() []Interface {
 	items := make([]Interface, 0, d.ifaces.Len())
 	d.ifaces.Range(func(key string, value *RouteableInterface) bool {
-		items = append(items, value)
+		if opt.IsUpstream {
+			if value.isdeault {
+				items = append(items, value)
+			}
+		} else {
+			items = append(items, value)
+		}
 		return true
 	})
 	return items
 }
 
 func (d *DefaultManager) Connect(ctx context.Context, dev Device, options ConnectOptions) error {
-	iface, err := AuthDevice(ctx, d.authn, d.local.addr, options.Token, dev, options)
+	defer dev.Close()
+	iface, err := AuthDevice(ctx, d.Authn, d.laddr.String(), options.Token, dev, options)
 	if err != nil {
 		return err
 	}

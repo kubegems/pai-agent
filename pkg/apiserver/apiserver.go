@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"net/http"
 
 	"github.com/spf13/pflag"
 	"golang.org/x/sync/errgroup"
@@ -49,7 +50,7 @@ type EdgeServerOptions struct {
 func NewEdgeServerOptions() *EdgeServerOptions {
 	return &EdgeServerOptions{
 		Listen:          ":5001",
-		DeviceID:        "00000000-0000-0000-0000-000000000000",
+		DeviceID:        tunnel.EdgeRootAddr.String(),
 		AutoCreate:      true,
 		AllowEmptyToken: true,
 	}
@@ -107,38 +108,45 @@ func Run(ctx context.Context, options *Options) error {
 	if err != nil {
 		return err
 	}
-	server, err := cfg.Complete().New()
+	man, err := tunnel.NewManager(ctx, cfg.ExtraConfig.Edge.DeviceID, &tunnel.Options{})
 	if err != nil {
 		return err
 	}
+	server, err := cfg.Complete().New(man.Transport())
+	if err != nil {
+		return err
+	}
+	man.Authn = tunnel.AuthenticatorFunc(server.DeviceController.OnAuthDevice)
+	man.Eventer = tunnel.EventerFunc(server.DeviceController.OnTunnelEvent)
+	ext := extensions.NewDefaultExtensionHost(man, &extensions.Options{
+		OnDiscovery: server.DeviceController.OnRecvReport,
+	})
+	ext.Install(extensions.NewAuthExtension(man.Authn))
+
+	tlscfg, err := TlsConfigFrom(ctx, server.GenericAPIServer.SecureServingInfo)
+	if err != nil {
+		klog.Errorf("failed to create tls config: %v", err)
+		return err
+	}
 	eg, ctx := errgroup.WithContext(ctx)
-	if server.Manager != nil {
-		eg.Go(func() error {
-			tlscfg, err := TlsConfigFrom(ctx, server.GenericAPIServer.SecureServingInfo)
-			if err != nil {
-				klog.Errorf("failed to create tls config: %v", err)
-				return err
+	eg.Go(func() error {
+		if err := grpc.Listen(ctx, options.Edge.Listen, tlscfg, func(d tunnel.Device) {
+			if err := man.Connect(ctx, d, tunnel.ConnectOptions{}); err != nil {
+				klog.Errorf("connect device error: %s", err)
 			}
-			if err := grpc.Listen(ctx, options.Edge.Listen, tlscfg, func(d tunnel.Device) {
-				if err := server.Manager.Connect(ctx, d, tunnel.ConnectOptions{}); err != nil {
-					klog.Errorf("connect device error: %s", err)
-				}
-			}); err != nil {
-				klog.Errorf("listen edge error: %s", err)
-				return err
-			}
-			return nil
-		})
-	}
-	if server.Extensions != nil {
-		eg.Go(func() error {
-			if err := server.Extensions.Run(ctx); err != nil {
-				klog.Errorf("run extension error: %s", err)
-				return err
-			}
-			return nil
-		})
-	}
+		}); err != nil {
+			klog.Errorf("listen edge error: %s", err)
+			return err
+		}
+		return nil
+	})
+	eg.Go(func() error {
+		if err := ext.Run(ctx, tlscfg); err != nil {
+			klog.Errorf("run extension error: %s", err)
+			return err
+		}
+		return nil
+	})
 	eg.Go(func() error {
 		if err := server.GenericAPIServer.PrepareRun().Run(ctx.Done()); err != nil {
 			klog.Errorf("run apiserver error: %s", err)
@@ -182,7 +190,8 @@ func NewConfig(o *Options) (*Config, error) {
 
 // ExtraConfig holds custom apiserver config
 type ExtraConfig struct {
-	Edge *EdgeServerOptions
+	Edge          *EdgeServerOptions
+	EdgeTransport http.RoundTripper
 }
 
 // Config defines the config for the apiserver
@@ -194,8 +203,7 @@ type Config struct {
 // EdgeServer contains state for a Kubernetes cluster master/api server.
 type EdgeServer struct {
 	GenericAPIServer *genericapiserver.GenericAPIServer
-	Extensions       extensions.ExtensionHost
-	Manager          tunnel.Manager
+	DeviceController *controller.DeviceController
 }
 
 type completedConfig struct {
@@ -219,7 +227,7 @@ func (cfg *Config) Complete() CompletedConfig {
 }
 
 // New returns a new instance of WardleServer from the given config.
-func (c completedConfig) New() (*EdgeServer, error) {
+func (c completedConfig) New(edgeTransport http.RoundTripper) (*EdgeServer, error) {
 	genericServer, err := c.GenericConfig.New("edge-apiserver", genericapiserver.NewEmptyDelegate())
 	if err != nil {
 		return nil, err
@@ -230,7 +238,7 @@ func (c completedConfig) New() (*EdgeServer, error) {
 		return nil, err
 	}
 	devicerest := devicerest.RESTStorageProvider{
-		ConnectionInfoGetter: devicerest.DeviceConnectionInfos{Manager: s.Manager},
+		ConnectionInfoGetter: devicerest.DeviceConnectionInfos{Transport: edgeTransport},
 	}
 	apiGroupInfo, err := devicerest.NewRESTStorage(c.GenericConfig.MergedResourceConfig, c.GenericConfig.RESTOptionsGetter)
 	if err != nil {
@@ -257,24 +265,7 @@ func (c completedConfig) installEdge(s *EdgeServer) error {
 	if err != nil {
 		return err
 	}
-
-	devauthn := tunnel.AuthenticatorFunc(deviceStatusController.OnAuthDevice)
-	tunoptions := &tunnel.Options{
-		Authenticator: devauthn,
-		Eventer:       tunnel.EventerFunc(deviceStatusController.OnTunnelEvent),
-	}
-	man, err := tunnel.NewManager(c.ExtraConfig.Edge.DeviceID, tunoptions)
-	if err != nil {
-		return err
-	}
-	ext := extensions.NewDefaultExtensionHost(man, &extensions.Options{
-		OnDiscovery: deviceStatusController.OnRecvReport,
-	})
-	ext.Install(extensions.NewAuthExtension(devauthn))
-
-	s.Extensions = ext
-	s.Manager = man
-
+	s.DeviceController = deviceStatusController
 	s.GenericAPIServer.AddPostStartHookOrDie("start-edge-components", func(c genericapiserver.PostStartHookContext) error {
 		ctx, cancel := context.WithCancel(context.Background())
 		go func() {
