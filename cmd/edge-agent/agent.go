@@ -104,6 +104,7 @@ func Run(ctx context.Context, options *Options) error {
 
 	ext.Install(
 		&extensions.HTTPProxyExtension{},
+		extensions.NewSteamingService(),
 	)
 
 	eg, ctx := errgroup.WithContext(ctx)
